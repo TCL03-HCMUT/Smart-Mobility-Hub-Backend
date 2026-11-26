@@ -6757,23 +6757,47 @@
             "title": "Hub Id"
           },
           "starts_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Starts At"
           },
           "ends_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Ends At"
+          },
+          "duration_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Minutes"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "vehicle_id",
-          "hub_id",
-          "starts_at",
-          "ends_at"
+          "hub_id"
         ],
         "title": "ParkingReservationCreate"
       },
@@ -7130,6 +7154,75 @@
         ],
         "title": "SimulationAdvice"
       },
+      "SimulationHubContext": {
+        "properties": {
+          "hub_id": {
+            "type": "string",
+            "title": "Hub Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "eligible_rentals": {
+            "type": "integer",
+            "title": "Eligible Rentals"
+          },
+          "bookable_spaces": {
+            "type": "integer",
+            "title": "Bookable Spaces"
+          },
+          "working_points": {
+            "type": "integer",
+            "title": "Working Points"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hub_id",
+          "name",
+          "latitude",
+          "longitude",
+          "status",
+          "eligible_rentals",
+          "bookable_spaces",
+          "working_points"
+        ],
+        "title": "SimulationHubContext"
+      },
       "SimulationMetric": {
         "properties": {
           "name": {
@@ -7214,6 +7307,13 @@
             },
             "type": "array",
             "title": "Recommendations"
+          },
+          "hub_context": {
+            "items": {
+              "$ref": "#/components/schemas/SimulationHubContext"
+            },
+            "type": "array",
+            "title": "Hub Context"
           },
           "error_code": {
             "anyOf": [

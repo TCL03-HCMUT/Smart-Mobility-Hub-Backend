@@ -139,6 +139,17 @@ class SimulationAdvice(APIModel):
     to_hub_id: str | None = None
 
 
+class SimulationHubContext(APIModel):
+    hub_id: str
+    name: str
+    latitude: str | None
+    longitude: str | None
+    status: str | None
+    eligible_rentals: int
+    bookable_spaces: int
+    working_points: int
+
+
 class SimulationRunOut(APIModel):
     run_id: str
     status: Literal["COMPLETED"]
@@ -150,4 +161,5 @@ class SimulationRunOut(APIModel):
     model_version: str
     metrics: list[SimulationMetric]
     recommendations: list[SimulationAdvice]
+    hub_context: list[SimulationHubContext] = Field(default_factory=list)
     error_code: str | None = None

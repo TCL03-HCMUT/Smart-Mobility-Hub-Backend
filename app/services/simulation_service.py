@@ -9,7 +9,7 @@ from app.core.utils import parse_utc, utc_now, uuid_id
 from app.models.entities import ChargingPoint, ChargingRequest, SimulationRun
 from app.schemas.operations import (
     ChargerFault, ChargingDemandSurge, FleetImbalance, ParkingCapacity, RentalDemandSurge, SimulationCreate,
-    SimulationRunOut,
+    SimulationHubContext, SimulationRunOut,
 )
 from app.services.charging_service import LIVE, ChargingService
 from app.services.parking_allocator import ParkingAllocator
@@ -30,6 +30,7 @@ class SimulationService:
     def run(self, user_id: str, payload: SimulationCreate) -> SimulationRunOut:
         self.uow.begin_operational_read()
         snapshot = self._snapshot(payload)
+        hub_context = self._hub_context(payload, snapshot)
         # The engine has no ORM references. End the SQLite read transaction before
         # running the model and opening the independent result write transaction.
         self.uow.session.rollback()
@@ -39,6 +40,7 @@ class SimulationService:
             hub_id=payload.hub_id, horizon_minutes=payload.horizon_minutes,
             snapshot_revision=snapshot.revision, snapshot_at=snapshot.captured_at,
             model_version=MODEL_VERSION, metrics=result.metrics, recommendations=result.recommendations,
+            hub_context=hub_context,
         )
         unmet = next((metric for metric in result.metrics if metric.name == "unmet_rental_demand"), None)
         entry = SimulationRun(
@@ -122,6 +124,33 @@ class SimulationService:
                 parking.capacity, parking.physical_free_now, parking.bookable_now,
             ))
         return tuple(result)
+
+    def _hub_context(self, payload, snapshot):
+        simulated_hubs = {hub.hub_id: hub for hub in snapshot.hubs}
+        if isinstance(payload, (RentalDemandSurge, FleetImbalance)):
+            eligible = {hub.hub_id: len(hub.vehicles) for hub in snapshot.hubs}
+        else:
+            eligible = {}
+            for vehicle in RentalService(self.uow).search_available_vehicles({}, now=snapshot.captured_at):
+                hub_id = vehicle.current_hub_id
+                eligible[hub_id] = eligible.get(hub_id, 0) + 1
+
+        allocator = ParkingAllocator(self.uow)
+        charging = ChargingService(self.uow)
+        context = []
+        for hub in sorted(self.uow.hubs.find(), key=lambda item: item.hub_id):
+            modeled = simulated_hubs.get(hub.hub_id)
+            spaces = (
+                modeled.parking_bookable if modeled else
+                allocator.for_arrival(hub, snapshot.captured_at).bookable_now
+            )
+            points = len(charging._points(hub.hub_id))
+            context.append(SimulationHubContext(
+                hub_id=hub.hub_id, name=hub.name, latitude=hub.latitude, longitude=hub.longitude,
+                status=hub.status, eligible_rentals=eligible.get(hub.hub_id, 0),
+                bookable_spaces=spaces, working_points=min(hub.max_charging_capacity or 0, points),
+            ))
+        return context
 
     def _charging_snapshot(self, hub_id, now):
         charging = ChargingService(self.uow)

@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 from app import demo
 from app.core.config import get_settings
 from app.core.security import CSRF_COOKIE
-from app.core.utils import utc_now
+from app.core.utils import parse_utc, utc_now
 from app.main import app
-from app.models.entities import OperationalIncident
+from app.models.entities import DemoDataset, OperationalIncident
 from app.services.operational_tick import tick
 
 API = "/api/v1"
@@ -102,6 +102,20 @@ def test_parking_boundaries_no_show_and_overstay(workspace):
     assert owner.get(f"{API}/mobility/hubs/north").json()["physical_free_now"] == 2
 
 
+def test_start_now_uses_reservation_time_and_preserves_duration(workspace):
+    _, (owner, _, _), now, advance = workspace
+    booking = {"hub_id": "north", "vehicle_id": "student-anh-private", "duration_minutes": 30}
+    assert owner.post(PARK, json={**booking, "duration_minutes": 0}).status_code == 422
+    assert owner.post(PARK, json={**booking, "starts_at": now.isoformat()}).status_code == 422
+    advance(7)
+    response = owner.post(PARK, json=booking)
+    assert response.status_code == 201, response.text
+    reservation = response.json()
+    assert parse_utc(reservation["starts_at"]) == now + timedelta(minutes=7)
+    assert parse_utc(reservation["ends_at"]) == now + timedelta(minutes=37)
+    assert owner.post(f"{PARK}/{reservation['reservation_id']}/check-in").status_code == 200
+
+
 def test_race_for_last_space_and_cancel_releases_it(workspace):
     _, (first, second, _), now, _ = workspace
     end = now + timedelta(hours=1)
@@ -189,6 +203,51 @@ def test_charging_priority_fault_requeue_complete_and_stop(workspace):
     assert first.post(f"{low}/stop").json()["status"] == "STOPPED"
     assert checkout(second, parked).json()["status"] == "COMPLETED"
     assert second.get(f"{API}/mobility/hubs/north").json()["physical_free_now"] == 1
+
+
+@pytest.mark.parametrize(
+    ("environment", "seeded", "duration"),
+    [("development", True, 10), ("production", True, 1200), ("development", False, 1200)],
+)
+def test_demo_charging_seconds_start_at_operator_confirmation(
+    workspace, monkeypatch, environment, seeded, duration,
+):
+    engine, (student, _, operator), now, advance = workspace
+    settings = get_settings()
+    monkeypatch.setattr(settings, "environment", environment)
+    monkeypatch.setattr(settings, "demo_charging_duration_seconds", 10)
+    if not seeded:
+        with Session(engine) as session:
+            session.delete(session.get(DemoDataset, demo.DEMO_DATASET))
+            session.commit()
+    reservation = book(student, "anh", now, now + timedelta(hours=1)).json()["reservation_id"]
+    assert student.post(f"{PARK}/{reservation}/check-in").status_code == 200
+    created = student.post(CHARGE, json={
+        "parking_reservation_id": reservation,
+        "vehicle_id": "student-anh-private",
+        "target_battery_pct": 100,
+    })
+    assert created.status_code == 201, created.text
+    scheduled = created.json()
+    assert scheduled["status"] == "SCHEDULED"
+    assert parse_utc(scheduled["scheduled_end_at"]) - now == timedelta(minutes=20)
+
+    advance(1)
+    url = f"{CHARGE}/{scheduled['session_id']}"
+    response = operator.post(f"{url}/start")
+    assert response.status_code == 200, response.text
+    started = response.json()
+    assert started["status"] == "ACTIVE"
+    start = parse_utc(started["scheduled_start_at"])
+    assert parse_utc(started["scheduled_end_at"]) - start == timedelta(seconds=duration)
+
+    monkeypatch.setattr(settings, "demo_clock_utc", start + timedelta(seconds=duration - 1))
+    tick()
+    assert student.get(url).json()["status"] == "ACTIVE"
+    monkeypatch.setattr(settings, "demo_clock_utc", start + timedelta(seconds=duration))
+    tick()
+    assert student.get(url).json()["status"] == "COMPLETED"
+    assert student.get(f"{API}/fleet/vehicles/private").json()[0]["battery_pct"] == 100
 
 
 @pytest.mark.parametrize("second_has_lower_battery", [False, True])

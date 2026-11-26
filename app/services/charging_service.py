@@ -5,8 +5,10 @@ from sqlalchemy import literal_column, select
 from app.core.config import get_settings
 from app.core.exceptions import AppError, NotFoundError
 from app.core.utils import parse_utc, utc_now, uuid_id
+from app.demo import DEMO_DATASET, SHOWCASE_DATASET
 from app.models.entities import (
-    ChargingPoint, ChargingRequest, ChargingSession, HubResource, OperationalIncident, SensorTelemetry,
+    ChargingPoint, ChargingRequest, ChargingSession, DemoDataset, HubResource,
+    OperationalIncident, SensorTelemetry,
 )
 from app.services.operational_activity import record_activity
 from app.services.operational_guards import OPEN_INCIDENT, open_vehicle_fault
@@ -88,7 +90,14 @@ class ChargingService:
             raise AppError("The vehicle must be checked in and available.", 409, code="VEHICLE_UNAVAILABLE")
         if record.charging_point_id not in self._points(record.hub_id):
             raise AppError("Charging point is unavailable.", 409, code="CHARGING_POINT_UNAVAILABLE")
-        ends_at = now + timedelta(minutes=record.duration_minutes)
+        # Keep the scheduled window long enough for the operator to start the demo.
+        settings = get_settings()
+        duration = timedelta(minutes=record.duration_minutes)
+        if settings.demo_charging_duration_seconds and settings.environment == "development" and any(
+            self.db.get(DemoDataset, dataset) for dataset in (SHOWCASE_DATASET, DEMO_DATASET)
+        ):
+            duration = timedelta(seconds=settings.demo_charging_duration_seconds)
+        ends_at = now + duration
         booking = self.uow.parking_reservations.get_by_id(record.parking_reservation_id)
         if ends_at > parse_utc(booking.ends_at):
             raise AppError("Charging no longer fits in the parking window.", 409, code="CHARGING_WINDOW")

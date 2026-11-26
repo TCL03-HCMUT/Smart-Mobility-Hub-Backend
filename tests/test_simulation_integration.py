@@ -71,6 +71,9 @@ def test_metro_projection_isolation_determinism_and_dispatch_advice(simulation_w
         "unmet_rental_demand": (0, 3), "available_vehicles_at_end": (0, 0),
     }
     assert run["snapshot_revision"] == "0"
+    assert {hub["hub_id"] for hub in run["hub_context"]} == {"library", "metro", "north", "science"}
+    metro_context = next(hub for hub in run["hub_context"] if hub["hub_id"] == "metro")
+    assert (metro_context["eligible_rentals"], metro_context["bookable_spaces"], metro_context["working_points"]) == (2, 2, 1)
     assert run["snapshot_at"] == now.isoformat().replace("+00:00", "Z")
     assert {key: value for key, value in run.items() if key != "run_id"} == {
         key: value for key, value in second.json().items() if key != "run_id"
@@ -91,7 +94,7 @@ def test_metro_projection_isolation_determinism_and_dispatch_advice(simulation_w
         field: advice[field] for field in ("vehicle_id", "from_hub_id", "to_hub_id")
     })
     assert dispatch.status_code == 201, dispatch.text
-    assert operator.get(route).json()["snapshot_revision"] == "0"
+    assert operator.get(route).json() == run
 
 
 def test_fault_projection_uses_workload_and_horizon_without_writes(simulation_workspace):

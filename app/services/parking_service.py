@@ -1,4 +1,4 @@
-from datetime import UTC
+from datetime import UTC, timedelta
 
 from sqlalchemy import select
 
@@ -19,7 +19,15 @@ class ParkingService:
 
     def reserve(self, user_id: str, payload: ParkingReservationCreate):
         now = utc_now()
-        starts, ends = payload.starts_at.astimezone(UTC), payload.ends_at.astimezone(UTC)
+        if payload.duration_minutes is not None:
+            starts = now
+            try:
+                ends = starts + timedelta(minutes=payload.duration_minutes)
+            except OverflowError as exc:
+                raise AppError("Choose a shorter parking duration.", 422) from exc
+        else:
+            assert payload.starts_at is not None and payload.ends_at is not None
+            starts, ends = payload.starts_at.astimezone(UTC), payload.ends_at.astimezone(UTC)
         if starts < now or ends <= starts:
             raise AppError("Choose a future interval with start before end.", 422)
         private = self.uow.private_vehicles.get_by_id(payload.vehicle_id)
