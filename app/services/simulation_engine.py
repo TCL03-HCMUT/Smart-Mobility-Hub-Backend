@@ -105,7 +105,7 @@ class DemandSimulationEngine:
         return [SimulationAdvice(
             type="MONITOR_DEMAND",
             reason=f"Projected unmet demand is {unmet} requests. "
-            "The snapshot has no eligible donor vehicle and destination space.",
+            "No transfer has both an available vehicle and a compatible destination space.",
         )]
 
     @staticmethod
@@ -115,7 +115,7 @@ class DemandSimulationEngine:
                 return SimulationAdvice(
                     type="REDISTRIBUTE_VEHICLE", vehicle_id=vehicle_id,
                     from_hub_id=source.hub_id, to_hub_id=target.hub_id,
-                    reason=f"{reason} The snapshot shows an eligible vehicle at {source.hub_id} "
+                    reason=f"{reason} The snapshot shows an available vehicle at {source.hub_id} "
                     f"and a compatible parking space at {target.hub_id}. "
                     "Confirm through the dispatch workflow, which checks live capacity.",
                 )

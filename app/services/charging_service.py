@@ -31,7 +31,7 @@ class ChargingService:
         if payload.vehicle_id != booking.vehicle_id:
             raise AppError("Vehicle must match its parking reservation.", 409, code="PARKING_CONFLICT")
         if parking.effective_status(booking, now) not in ("RESERVED", "CHECKED_IN"):
-            raise AppError("An eligible parking reservation is required.", 409, code="PARKING_CONFLICT")
+            raise AppError("No parking reservation is available for charging.", 409, code="PARKING_CONFLICT")
         if vehicle.status != "AVAILABLE" or open_vehicle_fault(self.uow, vehicle.vehicle_id):
             raise AppError("Vehicle is unavailable.", 409, code="VEHICLE_UNAVAILABLE")
         if self.db.scalar(select(ChargingRequest.session_id).where(
@@ -149,7 +149,7 @@ class ChargingService:
             elif record.status == "ACTIVE" and now >= parse_utc(record.scheduled_end_at):
                 self._complete(record, vehicle)
             elif booking.status not in ("RESERVED", "CHECKED_IN") or now >= end:
-                self._finish(record, "CANCELLED", "Parking reservation is no longer eligible.")
+                self._finish(record, "CANCELLED", "Parking reservation is no longer available for charging.")
             elif record.status == "SCHEDULED" and (
                 record.charging_point_id not in self._points(record.hub_id)
                 or now >= parse_utc(record.scheduled_end_at)
