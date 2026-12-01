@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, timedelta
 
 from sqlalchemy import literal_column, select
 
@@ -10,6 +10,7 @@ from app.models.entities import (
     ChargingPoint, ChargingRequest, ChargingSession, DemoDataset, HubResource,
     OperationalIncident, SensorTelemetry,
 )
+from app.services.charging_priority import charging_priority_score
 from app.services.operational_activity import record_activity
 from app.services.operational_guards import OPEN_INCIDENT, open_vehicle_fault
 from app.services.parking_service import ParkingService
@@ -168,15 +169,17 @@ class ChargingService:
         # The demo clock may be frozen. SQLite row order records which request arrived first.
         query = query.order_by(literal_column("CHARGING_REQUEST.rowid"))
         pending = list(self.db.scalars(query))
-        infinity = datetime.max.replace(tzinfo=UTC)
 
         def priority(record):
             vehicle = self.uow.vehicles.get_by_id(record.vehicle_id)
-            return (
-                parse_utc(record.need_by) if record.need_by else infinity,
-                vehicle.battery_pct if vehicle.battery_pct is not None else float("inf"),
-                parse_utc(record.requested_at),
+            requested_at = parse_utc(record.requested_at)
+            score = charging_priority_score(
+                now=now,
+                requested_at=requested_at,
+                need_by=parse_utc(record.need_by) if record.need_by else None,
+                battery_pct=vehicle.battery_pct,
             )
+            return -score, requested_at
 
         busy = set(self.db.scalars(select(ChargingRequest.charging_point_id).where(
             ChargingRequest.status.in_(("ACTIVE", "SCHEDULED")),
@@ -186,7 +189,10 @@ class ChargingService:
             ChargingSession.status == "CHARGING",
         )))
         scheduled = []
-        for record in sorted(pending, key=priority):
+        ranked = sorted(
+            ((priority(record), record) for record in pending), key=lambda item: item[0],
+        )
+        for (negative_score, _), record in ranked:
             booking = self.uow.parking_reservations.get_by_id(record.parking_reservation_id)
             vehicle = self.uow.vehicles.get_by_id(record.vehicle_id)
             end = now + timedelta(minutes=record.duration_minutes)
@@ -220,9 +226,7 @@ class ChargingService:
             record.charging_point_id = point
             record.scheduled_start_at = now.isoformat()
             record.scheduled_end_at = end.isoformat()
-            need_by = record.need_by or "unspecified"
-            soc = f"{vehicle.battery_pct:g}%" if vehicle.battery_pct is not None else "unknown"
-            record.reason = f"Scheduled by need-by ({need_by}), battery ({soc}), then request time."
+            record.reason = f"Scheduled with a priority score of {-negative_score:.1f}/100."
             self._record(record, "CHARGE_SCHEDULED")
             scheduled.append(record)
         self.db.flush()

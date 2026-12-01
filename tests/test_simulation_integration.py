@@ -13,7 +13,8 @@ from app.core.utils import utc_now
 from app.database import Base
 from app.main import app
 from app.models.entities import ChargingPoint, HubResource, MobilityHub, SimulationRun
-from app.services.simulation_engine import DemandSimulationEngine
+from app.schemas.operations import ChargingDemandSurge
+from app.services.simulation_engine import DemandSimulationEngine, OperationalSnapshot, SimCharge
 
 API = "/api/v1"
 RUNS = f"{API}/simulations"
@@ -21,6 +22,33 @@ METRO_SURGE = {
     "scenario_type": "RENTAL_DEMAND_SURGE", "hub_id": "metro",
     "horizon_minutes": 30, "demand_count": 3,
 }
+
+
+def test_charging_projection_uses_waiting_time_in_priority_score():
+    now = utc_now()
+    requests = (
+        SimCharge(
+            request_id="recent", duration=20, deadline=now + timedelta(minutes=40),
+            need_by=None, battery=35, requested_at=now, point_id=None,
+            starts_at=None, finishes_at=None, active=False,
+        ),
+        SimCharge(
+            request_id="waiting", duration=20, deadline=now + timedelta(minutes=20),
+            need_by=None, battery=40, requested_at=now - timedelta(minutes=30), point_id=None,
+            starts_at=None, finishes_at=None, active=False,
+        ),
+    )
+    snapshot = OperationalSnapshot(
+        revision="0", captured_at=now, hubs=(), charging_points=("point",),
+        charging_capacity=1, charging_requests=requests, step_minutes=5,
+        baseline_rental_count=2, charging_duration_minutes=20,
+    )
+    scenario = ChargingDemandSurge(
+        scenario_type="CHARGING_DEMAND_SURGE", hub_id="north", horizon_minutes=40, demand_count=1,
+    )
+    result = DemandSimulationEngine().run(snapshot, scenario)
+    completed = next(metric for metric in result.metrics if metric.name == "charges_completed")
+    assert (completed.baseline, completed.scenario) == (2, 2)
 
 
 @pytest.fixture
@@ -217,7 +245,7 @@ def test_scenario_exposes_projected_impact_without_changing_operations(
         assert response.status_code == 201, response.text
         run = response.json()
         assert run["scenario_type"] == config["scenario_type"]
-        assert run["model_version"] == "demo-2"
+        assert run["model_version"] == "demo-3"
         assert kpis(run).items() >= metrics.items()
         assert run["recommendations"][0]["type"] == advice_type
         assert operator.get(f"{RUNS}/{run['run_id']}").json() == run

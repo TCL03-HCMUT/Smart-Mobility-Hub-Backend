@@ -11,7 +11,8 @@ from app.core.config import get_settings
 from app.core.security import CSRF_COOKIE
 from app.core.utils import parse_utc, utc_now
 from app.main import app
-from app.models.entities import DemoDataset, OperationalIncident
+from app.models.entities import DemoDataset, OperationalIncident, Vehicle
+from app.services.charging_priority import charging_priority_score
 from app.services.operational_tick import tick
 
 API = "/api/v1"
@@ -167,7 +168,7 @@ def test_charging_priority_fault_requeue_complete_and_stop(workspace):
     fault(engine, resolve=True)
     assert first.get(low).json()["status"] == "PENDING"
     assert second.get(high).json()["status"] == "SCHEDULED"
-    assert "need-by" in second.get(high).json()["reason"]
+    assert "priority score" in second.get(high).json()["reason"]
     assert second.post(f"{high}/start").status_code == 403
     assert operator.post(f"{high}/start").json()["status"] == "ACTIVE"
     for client, expected_actors in (
@@ -254,8 +255,6 @@ def test_demo_charging_seconds_start_at_operator_confirmation(
 def test_priority_uses_low_battery_then_arrival_order(workspace, second_has_lower_battery):
     engine, (first, second, _), now, _ = workspace
     if second_has_lower_battery:
-        from app.models.entities import Vehicle
-
         with Session(engine) as session:
             session.get(Vehicle, "student-bao-private").battery_pct = 20
             session.commit()
@@ -272,3 +271,40 @@ def test_priority_uses_low_battery_then_arrival_order(workspace, second_has_lowe
     fault(engine, resolve=True)
     expected = ["PENDING", "SCHEDULED"] if second_has_lower_battery else ["SCHEDULED", "PENDING"]
     assert [client.get(path).json()["status"] for client, path in zip((first, second), paths)] == expected
+
+
+def test_priority_score_matches_slide_example(workspace):
+    _, _, now, _ = workspace
+    assert charging_priority_score(
+        now=now, requested_at=now - timedelta(minutes=30),
+        need_by=now + timedelta(minutes=60), battery_pct=20,
+    ) == pytest.approx(62.5)
+    assert charging_priority_score(
+        now=now, requested_at=now, need_by=None, battery_pct=None,
+    ) == 0
+    assert charging_priority_score(
+        now=now, requested_at=now, need_by=now - timedelta(minutes=5), battery_pct=0,
+    ) == 85
+
+
+def test_waiting_time_can_outweigh_a_small_battery_difference(workspace):
+    engine, (first, second, _), now, advance = workspace
+    with Session(engine) as session:
+        session.get(Vehicle, "student-anh-private").battery_pct = 40
+        session.get(Vehicle, "student-bao-private").battery_pct = 35
+        session.commit()
+    fault(engine)
+    paths = []
+    for client, alias, minutes in [(first, "anh", 0), (second, "bao", 30)]:
+        advance(minutes)
+        start = now + timedelta(minutes=minutes)
+        booking = book(client, alias, start, now + timedelta(hours=2)).json()
+        booking_id = booking["reservation_id"]
+        assert client.post(f"{PARK}/{booking_id}/check-in").status_code == 200
+        request = charge(client, alias, booking_id).json()
+        assert request["status"] == "PENDING"
+        paths.append(f"{CHARGE}/{request['session_id']}")
+
+    fault(engine, resolve=True)
+    assert first.get(paths[0]).json()["reason"] == "Scheduled with a priority score of 35.0/100."
+    assert second.get(paths[1]).json()["status"] == "PENDING"

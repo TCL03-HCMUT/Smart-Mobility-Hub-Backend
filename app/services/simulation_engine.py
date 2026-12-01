@@ -5,8 +5,9 @@ from app.schemas.operations import (
     ChargerFault, ChargingDemandSurge, FleetImbalance, ParkingCapacity, RentalDemandSurge, SimulationAdvice,
     SimulationCreate, SimulationMetric,
 )
+from app.services.charging_priority import charging_priority_score
 
-MODEL_VERSION = "demo-2"
+MODEL_VERSION = "demo-3"
 
 
 @dataclass(frozen=True)
@@ -223,8 +224,12 @@ class DemandSimulationEngine:
                 # Stable sorting keeps the persistent submission order for equal timestamps.
                 queue.sort(key=lambda job: (
                     not (job.point_id in points and job.starts_at is not None and not job.active),
-                    job.need_by or datetime.max.replace(tzinfo=now.tzinfo),
-                    job.battery if job.battery is not None else float("inf"),
+                    -charging_priority_score(
+                        now=now,
+                        requested_at=job.requested_at,
+                        need_by=job.need_by,
+                        battery_pct=job.battery,
+                    ),
                     job.requested_at,
                 ))
                 for job in tuple(queue):
